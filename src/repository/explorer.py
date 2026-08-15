@@ -1,8 +1,9 @@
 import os
 from pathlib import Path
-from typing import List, Dict
+from typing import Iterator, List, Dict, Tuple
 import fnmatch
 from src.config import Config
+from src.utils.fs import file_size
 
 
 class RepositoryExplorer:
@@ -13,6 +14,22 @@ class RepositoryExplorer:
         self.ignored_dirs = Config.IGNORED_DIRECTORIES
         self.ignored_files = Config.IGNORED_FILES
         
+    def _walk(self) -> Iterator[Tuple[Path, List[str], List[str]]]:
+        """Walk the repository, skipping ignored directories."""
+        for root, dirs, files in os.walk(self.repo_path):
+            dirs[:] = [d for d in dirs if d not in self.ignored_dirs]
+            yield Path(root), dirs, files
+
+    def _iter_files(self) -> Iterator[Tuple[str, Path]]:
+        """Iterate over the repository files as (filename, absolute path) pairs."""
+        for root, _dirs, files in self._walk():
+            for file in files:
+                yield file, root / file
+
+    def _relative(self, full_path: Path) -> str:
+        """Get a path relative to the repository root."""
+        return str(full_path.relative_to(self.repo_path))
+
     def get_file_structure(self) -> Dict:
         """Get the complete file structure of the repository."""
         structure = {
@@ -21,57 +38,37 @@ class RepositoryExplorer:
             "directories": []
         }
         
-        for root, dirs, files in os.walk(self.repo_path):
-            # Filter out ignored directories
-            dirs[:] = [d for d in dirs if d not in self.ignored_dirs]
-            
-            relative_root = Path(root).relative_to(self.repo_path)
-            
+        for root, dirs, files in self._walk():
             for file in files:
                 if not self._is_ignored(file):
-                    file_path = Path(root) / file
-                    relative_path = file_path.relative_to(self.repo_path)
+                    file_path = root / file
                     structure["files"].append({
-                        "path": str(relative_path),
+                        "path": self._relative(file_path),
                         "absolute_path": str(file_path),
                         "extension": file_path.suffix,
                         "size": file_path.stat().st_size
                     })
             
             for dir_name in dirs:
-                dir_path = Path(root) / dir_name
-                relative_path = dir_path.relative_to(self.repo_path)
-                structure["directories"].append(str(relative_path))
+                structure["directories"].append(self._relative(root / dir_name))
         
         return structure
     
     def find_files_by_extension(self, extensions: List[str]) -> List[str]:
         """Find all files with given extensions."""
-        matched_files = []
-        for root, dirs, files in os.walk(self.repo_path):
-            dirs[:] = [d for d in dirs if d not in self.ignored_dirs]
-            
-            for file in files:
-                if any(file.endswith(ext) for ext in extensions):
-                    file_path = Path(root) / file
-                    relative_path = file_path.relative_to(self.repo_path)
-                    matched_files.append(str(relative_path))
-        
-        return matched_files
+        return [
+            self._relative(full_path)
+            for file, full_path in self._iter_files()
+            if any(file.endswith(ext) for ext in extensions)
+        ]
     
     def find_files_by_pattern(self, pattern: str) -> List[str]:
         """Find files matching a glob pattern."""
-        matched_files = []
-        for root, dirs, files in os.walk(self.repo_path):
-            dirs[:] = [d for d in dirs if d not in self.ignored_dirs]
-            
-            for file in files:
-                if fnmatch.fnmatch(file, pattern):
-                    file_path = Path(root) / file
-                    relative_path = file_path.relative_to(self.repo_path)
-                    matched_files.append(str(relative_path))
-        
-        return matched_files
+        return [
+            self._relative(full_path)
+            for file, full_path in self._iter_files()
+            if fnmatch.fnmatch(file, pattern)
+        ]
     
     def get_file_info(self, file_path: str) -> Dict:
         """Get detailed information about a specific file."""
@@ -81,7 +78,7 @@ class RepositoryExplorer:
         
         return {
             "path": str(full_path),
-            "size": full_path.stat().st_size,
+            "size": file_size(full_path),
             "extension": full_path.suffix,
             "is_file": full_path.is_file(),
             "is_directory": full_path.is_dir()

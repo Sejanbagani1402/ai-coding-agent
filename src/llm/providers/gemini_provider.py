@@ -1,20 +1,18 @@
 from typing import Optional
-from src.config import Config
 from src.llm.providers.base import BaseLLMProvider
 
 
 class GeminiProvider(BaseLLMProvider):
     """Google Gemini API provider."""
-    
+
+    provider_name = "gemini"
+    package_module = "google.generativeai"
+    package_install_name = "google-generativeai"
+
     def __init__(self):
-        try:
-            import google.generativeai as genai
-            if not Config.GEMINI_API_KEY:
-                raise ValueError("Gemini API key not found. Please set GEMINI_API_KEY in your .env file.")
-            genai.configure(api_key=Config.GEMINI_API_KEY)
-            self.genai = genai
-        except ImportError:
-            raise ImportError("Google Generative AI package not installed. Install with: pip install google-generativeai")
+        genai = self._import_package()
+        genai.configure(api_key=self._require_api_key())
+        self.genai = genai
     
     def generate_response(
         self, 
@@ -52,7 +50,3 @@ class GeminiProvider(BaseLLMProvider):
             )
         
         return response.text
-    
-    def validate_api_key(self) -> bool:
-        """Validate that the API key is configured."""
-        return bool(Config.GEMINI_API_KEY)

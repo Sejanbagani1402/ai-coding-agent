@@ -1,19 +1,17 @@
 from typing import Optional
-from src.config import Config
 from src.llm.providers.base import BaseLLMProvider
 
 
 class AnthropicProvider(BaseLLMProvider):
     """Anthropic API provider."""
-    
+
+    provider_name = "anthropic"
+    package_module = "anthropic"
+    package_install_name = "anthropic"
+
     def __init__(self):
-        try:
-            import anthropic
-            if not Config.ANTHROPIC_API_KEY:
-                raise ValueError("Anthropic API key not found. Please set ANTHROPIC_API_KEY in your .env file.")
-            self.client = anthropic.Anthropic(api_key=Config.ANTHROPIC_API_KEY)
-        except ImportError:
-            raise ImportError("Anthropic package not installed. Install with: pip install anthropic")
+        anthropic = self._import_package()
+        self.client = anthropic.Anthropic(api_key=self._require_api_key())
     
     def generate_response(
         self, 
@@ -24,24 +22,15 @@ class AnthropicProvider(BaseLLMProvider):
         temperature: float
     ) -> str:
         """Generate response using Anthropic API."""
+        request = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": prompt}]
+        }
         if system_prompt:
-            response = self.client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                system=system_prompt,
-                messages=[{"role": "user", "content": prompt}]
-            )
-        else:
-            response = self.client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                messages=[{"role": "user", "content": prompt}]
-            )
-        
+            request["system"] = system_prompt
+
+        response = self.client.messages.create(**request)
+
         return response.content[0].text
-    
-    def validate_api_key(self) -> bool:
-        """Validate that the API key is configured."""
-        return bool(Config.ANTHROPIC_API_KEY)
