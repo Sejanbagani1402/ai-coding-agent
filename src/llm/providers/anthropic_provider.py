@@ -1,5 +1,6 @@
 from typing import Optional
 from src.config import Config
+from src.errors import ConfigurationError, LLMResponseError, ProviderNotInstalledError
 from src.llm.providers.base import BaseLLMProvider
 
 
@@ -9,11 +10,17 @@ class AnthropicProvider(BaseLLMProvider):
     def __init__(self):
         try:
             import anthropic
-            if not Config.ANTHROPIC_API_KEY:
-                raise ValueError("Anthropic API key not found. Please set ANTHROPIC_API_KEY in your .env file.")
-            self.client = anthropic.Anthropic(api_key=Config.ANTHROPIC_API_KEY)
-        except ImportError:
-            raise ImportError("Anthropic package not installed. Install with: pip install anthropic")
+        except ImportError as e:
+            raise ProviderNotInstalledError(
+                "Anthropic package not installed. Install with: pip install anthropic"
+            ) from e
+        
+        if not Config.ANTHROPIC_API_KEY:
+            raise ConfigurationError(
+                "Anthropic API key not found. Please set ANTHROPIC_API_KEY in your .env file."
+            )
+        
+        self.client = anthropic.Anthropic(api_key=Config.ANTHROPIC_API_KEY)
     
     def generate_response(
         self, 
@@ -24,20 +31,21 @@ class AnthropicProvider(BaseLLMProvider):
         temperature: float
     ) -> str:
         """Generate response using Anthropic API."""
+        request = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": prompt}],
+        }
         if system_prompt:
-            response = self.client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                system=system_prompt,
-                messages=[{"role": "user", "content": prompt}]
-            )
-        else:
-            response = self.client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                messages=[{"role": "user", "content": prompt}]
+            request["system"] = system_prompt
+        
+        response = self.client.messages.create(**request)
+        
+        if not response.content:
+            raise LLMResponseError(
+                f"Anthropic returned no content blocks for model {model} "
+                f"(stop_reason={response.stop_reason})."
             )
         
         return response.content[0].text

@@ -1,14 +1,25 @@
+import json
 from typing import Optional
 from src.config import Config
+from src.errors import (
+    AuthenticationError,
+    BudgetExhaustedError,
+    ConfigurationError,
+    LLMError,
+    LLMResponseError,
+    RateLimitError,
+)
 from src.llm.providers.base import BaseLLMProvider
 from src.llm.providers.openai_provider import OpenAIProvider
 from src.llm.providers.anthropic_provider import AnthropicProvider
 from src.llm.providers.gemini_provider import GeminiProvider
 
+TIERS = ["high", "medium", "low"]
+
 
 class LLMClient:
     """Main LLM client that delegates to provider-specific implementations."""
-    
+
     def __init__(self, model_tier: Optional[str] = None):
         self.provider = Config.LLM_PROVIDER
         self.model_tier = model_tier or Config.DEFAULT_TIER
@@ -25,22 +36,34 @@ class LLMClient:
         
         provider_class = providers.get(self.provider)
         if not provider_class:
-            raise ValueError(f"Unsupported LLM provider: {self.provider}")
+            raise ConfigurationError(
+                f"Unsupported LLM provider: {self.provider}. "
+                f"Supported providers: {', '.join(sorted(providers))}"
+            )
         
         return provider_class()
     
     def _get_model(self) -> str:
-        """Get the model based on provider and tier."""
-        models = Config.MODELS.get(self.provider, {})
-        return models.get(self.model_tier, models.get("high"))
+        """Get the model configured for the current provider and tier."""
+        models = Config.MODELS.get(self.provider)
+        if not models:
+            raise ConfigurationError(f"No models configured for provider: {self.provider}")
+        
+        model = models.get(self.model_tier)
+        if not model:
+            raise ConfigurationError(
+                f"No model configured for tier '{self.model_tier}' of provider "
+                f"'{self.provider}'. Available tiers: {', '.join(sorted(models))}"
+            )
+        
+        return model
     
     def switch_to_lower_tier(self) -> tuple[bool, Optional[str], Optional[str]]:
         """Switch to a lower cost model tier."""
-        tiers = ["high", "medium", "low"]
-        current_index = tiers.index(self.model_tier) if self.model_tier in tiers else 0
+        current_index = TIERS.index(self.model_tier) if self.model_tier in TIERS else 0
         
-        if current_index < len(tiers) - 1:
-            self.model_tier = tiers[current_index + 1]
+        if current_index < len(TIERS) - 1:
+            self.model_tier = TIERS[current_index + 1]
             self.model = self._get_model()
             return True, self.model_tier, self.model
         return False, None, None
@@ -48,23 +71,43 @@ class LLMClient:
     def generate_response(self, prompt: str, system_prompt: Optional[str] = None) -> str:
         """Generate a response from the LLM."""
         try:
-            return self.provider_client.generate_response(
+            response = self.provider_client.generate_response(
                 prompt, 
                 system_prompt, 
                 self.model,
                 Config.MAX_TOKENS,
                 Config.TEMPERATURE
             )
+        except LLMError:
+            raise
         except Exception as e:
-            error_msg = str(e)
-            if "credit balance" in error_msg.lower() or "insufficient" in error_msg.lower() or "quota" in error_msg.lower():
-                raise RuntimeError(f"BUDGET_ERROR: Credit balance too low. Current tier: {self.model_tier}")
-            elif "api key" in error_msg.lower() or "authentication" in error_msg.lower():
-                raise RuntimeError(f"LLM API authentication failed. Please check your {self.provider} API key in .env file.")
-            elif "rate limit" in error_msg.lower():
-                raise RuntimeError(f"LLM API rate limit exceeded. Please wait and try again.")
-            else:
-                raise RuntimeError(f"LLM API error: {error_msg}")
+            raise self._classify_provider_error(e) from e
+        
+        if not response or not response.strip():
+            raise LLMResponseError(
+                f"{self.provider} returned an empty response for model {self.model}.",
+                raw_response=response,
+            )
+        
+        return response
+    
+    def _classify_provider_error(self, error: Exception) -> LLMError:
+        """Translate a provider SDK error into an agent error."""
+        error_msg = str(error)
+        lowered = error_msg.lower()
+        
+        if "credit balance" in lowered or "insufficient" in lowered or "quota" in lowered:
+            return BudgetExhaustedError(tier=self.model_tier)
+        if "api key" in lowered or "authentication" in lowered:
+            return AuthenticationError(
+                f"LLM API authentication failed ({type(error).__name__}: {error_msg}). "
+                f"Please check your {self.provider} API key in .env file."
+            )
+        if "rate limit" in lowered:
+            return RateLimitError(
+                f"LLM API rate limit exceeded ({error_msg}). Please wait and try again."
+            )
+        return LLMError(f"LLM API error ({type(error).__name__}): {error_msg}")
     
     def analyze_codebase(self, file_structure: str, relevant_files: dict, user_request: str) -> dict:
         """Analyze the codebase and generate an execution plan."""
@@ -135,16 +178,27 @@ Provide the complete modified file content."""
         return formatted
     
     def _parse_json_response(self, response: str) -> dict:
-        """Parse JSON response from LLM."""
-        import json
+        """Parse the JSON execution plan returned by the LLM."""
+        start = response.find('{')
+        end = response.rfind('}') + 1
+        if start == -1 or end == 0:
+            raise LLMResponseError(
+                "LLM response did not contain a JSON object with the execution plan.",
+                raw_response=response,
+            )
+        
         try:
-            # Try to extract JSON from the response
-            start = response.find('{')
-            end = response.rfind('}') + 1
-            if start != -1 and end != 0:
-                json_str = response[start:end]
-                return json.loads(json_str)
-            else:
-                return {"raw_response": response}
-        except json.JSONDecodeError:
-            return {"raw_response": response}
+            parsed = json.loads(response[start:end])
+        except json.JSONDecodeError as e:
+            raise LLMResponseError(
+                f"LLM response contained malformed JSON: {e}",
+                raw_response=response,
+            ) from e
+        
+        if not isinstance(parsed, dict):
+            raise LLMResponseError(
+                f"LLM execution plan must be a JSON object, got {type(parsed).__name__}.",
+                raw_response=response,
+            )
+        
+        return parsed

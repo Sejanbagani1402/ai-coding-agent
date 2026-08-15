@@ -1,7 +1,10 @@
 import sys
 import argparse
+import json
+import traceback
 from pathlib import Path
 from src.agent import AICodingAgent
+from src.errors import AgentError, FileOperationError
 from src.llm.client import LLMClient
 from src.config import Config
 
@@ -73,7 +76,6 @@ class DemoLLMClient(LLMClient):
     def _get_analysis_response(self) -> str:
         """Get the simulated analysis response."""
         analysis = self.analyze_codebase("", {}, "")
-        import json
         return json.dumps(analysis, indent=2)
     
     def _get_modified_note_model(self, current_content: str) -> str:
@@ -172,11 +174,24 @@ exports.searchByContent = (req, res) => {
         return modified
 
 
+def save_log(agent: AICodingAgent, log_output: str) -> None:
+    """Save the execution log without masking the run's own outcome."""
+    try:
+        agent.save_execution_log(log_output)
+    except FileOperationError as e:
+        print(f"[WARN] Could not save execution log: {e}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="AI Coding Agent - Demo Mode (No API Required)")
     parser.add_argument("repo_path", help="Path to the target repository")
     parser.add_argument("request", help="User request for the agent to implement")
     parser.add_argument("--log-output", help="Path to save execution log", default="execution_log.json")
+    parser.add_argument(
+        "--traceback",
+        action="store_true",
+        help="Print the full traceback for unexpected errors"
+    )
     
     args = parser.parse_args()
     
@@ -199,39 +214,49 @@ def main():
     
     # Initialize the agent with demo LLM client
     try:
-        agent = AICodingAgent(str(repo_path))
-        # Replace the LLM client with demo version
-        agent.llm_client = DemoLLMClient()
-    except Exception as e:
+        agent = AICodingAgent(str(repo_path), llm_client=DemoLLMClient())
+    except AgentError as e:
         print(f"Error initializing agent: {e}")
         sys.exit(1)
     
     # Process the request
     try:
         result = agent.process_request(args.request)
-        
-        # Save execution log
-        agent.save_execution_log(args.log_output)
-        
-        if result['success']:
-            print("\n" + "=" * 60)
-            print("Agent completed successfully!")
-            print("=" * 60)
-            print("\nNOTE: This was a DEMO run using simulated LLM responses.")
-            print("For production use, configure API keys in .env and use main.py")
-            sys.exit(0)
-        else:
-            print("\n" + "=" * 60)
-            print("Agent encountered errors during execution")
-            print("=" * 60)
-            sys.exit(1)
-            
+    except AgentError as e:
+        save_log(agent, args.log_output)
+        print("\n" + "=" * 60)
+        print("Agent Error")
+        print("=" * 60)
+        print(f"{e}")
+        sys.exit(1)
     except Exception as e:
-        print(f"\n" + "=" * 60)
+        save_log(agent, args.log_output)
+        print("\n" + "=" * 60)
         print("Unexpected Error")
         print("=" * 60)
-        print(f"An unexpected error occurred: {e}")
+        print(f"An unexpected error occurred ({type(e).__name__}): {e}")
+        if args.traceback:
+            traceback.print_exc()
+        else:
+            print("Re-run with --traceback for the full stack trace.")
         sys.exit(1)
+    
+    save_log(agent, args.log_output)
+    
+    if result['success']:
+        print("\n" + "=" * 60)
+        print("Agent completed successfully!")
+        print("=" * 60)
+        print("\nNOTE: This was a DEMO run using simulated LLM responses.")
+        print("For production use, configure API keys in .env and use main.py")
+        sys.exit(0)
+    
+    print("\n" + "=" * 60)
+    print("Agent encountered errors during execution")
+    print("=" * 60)
+    for failure in result['failures']:
+        print(f"  - {failure['file']}: {failure['error']}")
+    sys.exit(1)
 
 if __name__ == "__main__":
     main()
