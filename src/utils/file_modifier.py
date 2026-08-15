@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Optional
 import shutil
 from src.config import Config
+from src.errors import BackupError, FileWriteError
 
 
 class FileModifier:
@@ -15,90 +16,101 @@ class FileModifier:
     
     def _ensure_backup_dir(self):
         """Create backup directory if it doesn't exist."""
-        if not self.backup_dir.exists():
+        try:
             self.backup_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise BackupError(f"Could not create backup directory: {e}", str(self.backup_dir)) from e
     
     def backup_file(self, file_path: str) -> Optional[str]:
-        """Create a backup of a file before modification."""
-        try:
-            full_path = self.repo_path / file_path
-            if not full_path.exists():
-                return None
-            
-            backup_path = self.backup_dir / file_path
-            backup_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            shutil.copy2(full_path, backup_path)
-            return str(backup_path)
-        except Exception as e:
-            print(f"Error creating backup for {file_path}: {e}")
+        """Create a backup of a file before modification.
+        
+        Returns None if the file does not exist (nothing to back up).
+        
+        Raises:
+            BackupError: if the file exists but could not be copied.
+        """
+        full_path = self.repo_path / file_path
+        if not full_path.exists():
             return None
-    
-    def write_file(self, file_path: str, content: str, create_backup: bool = True) -> bool:
-        """Write content to a file, optionally creating a backup first."""
+        
+        backup_path = self.backup_dir / file_path
         try:
-            full_path = self.repo_path / file_path
-            
-            # Create backup if requested and file exists
-            if create_backup and Config.CREATE_BACKUPS and full_path.exists():
-                backup_path = self.backup_file(file_path)
-                if backup_path:
-                    print(f"[OK] Backup created: {backup_path}")
-            
-            # Create parent directories if they don't exist
+            backup_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(full_path, backup_path)
+        except OSError as e:
+            raise BackupError(f"Could not create backup: {e}", file_path) from e
+        
+        return str(backup_path)
+    
+    def write_file(self, file_path: str, content: str, create_backup: bool = True) -> None:
+        """Write content to a file, creating a backup first when enabled.
+        
+        A failing backup aborts the write so the original file is never lost.
+        
+        Raises:
+            BackupError: if the backup could not be created.
+            FileWriteError: if the file could not be written.
+        """
+        full_path = self.repo_path / file_path
+        
+        if create_backup and Config.CREATE_BACKUPS and full_path.exists():
+            backup_path = self.backup_file(file_path)
+            print(f"[OK] Backup created: {backup_path}")
+        
+        try:
             full_path.parent.mkdir(parents=True, exist_ok=True)
             
-            # Write the new content
             with open(full_path, 'w', encoding='utf-8') as f:
                 f.write(content)
-            
-            print(f"[OK] File written: {file_path}")
-            return True
-        except Exception as e:
-            print(f"Error writing file {file_path}: {e}")
-            return False
+        except OSError as e:
+            raise FileWriteError(f"Could not write file: {e}", file_path) from e
+        
+        print(f"[OK] File written: {file_path}")
     
-    def restore_backup(self, file_path: str) -> bool:
-        """Restore a file from backup."""
+    def restore_backup(self, file_path: str) -> None:
+        """Restore a file from backup.
+        
+        Raises:
+            BackupError: if no backup exists or it could not be restored.
+        """
+        backup_path = self.backup_dir / file_path
+        full_path = self.repo_path / file_path
+        
+        if not backup_path.exists():
+            raise BackupError("No backup found", file_path)
+        
         try:
-            backup_path = self.backup_dir / file_path
-            full_path = self.repo_path / file_path
-            
-            if not backup_path.exists():
-                print(f"No backup found for {file_path}")
-                return False
-            
             shutil.copy2(backup_path, full_path)
-            print(f"[OK] Restored backup for {file_path}")
-            return True
-        except Exception as e:
-            print(f"Error restoring backup for {file_path}: {e}")
-            return False
+        except OSError as e:
+            raise BackupError(f"Could not restore backup: {e}", file_path) from e
+        
+        print(f"[OK] Restored backup for {file_path}")
     
-    def create_file(self, file_path: str, content: str) -> bool:
+    def create_file(self, file_path: str, content: str) -> None:
         """Create a new file with the given content."""
-        return self.write_file(file_path, content, create_backup=False)
+        self.write_file(file_path, content, create_backup=False)
     
-    def delete_file(self, file_path: str, create_backup: bool = True) -> bool:
-        """Delete a file, optionally creating a backup first."""
+    def delete_file(self, file_path: str, create_backup: bool = True) -> None:
+        """Delete a file, creating a backup first when enabled.
+        
+        Raises:
+            BackupError: if the backup could not be created.
+            FileWriteError: if the file is missing or could not be deleted.
+        """
+        full_path = self.repo_path / file_path
+        
+        if not full_path.exists():
+            raise FileWriteError("Cannot delete file that does not exist", file_path)
+        
+        if create_backup and Config.CREATE_BACKUPS:
+            self.backup_file(file_path)
+        
         try:
-            full_path = self.repo_path / file_path
-            
-            if not full_path.exists():
-                print(f"File does not exist: {file_path}")
-                return False
-            
-            # Create backup if requested
-            if create_backup and Config.CREATE_BACKUPS:
-                self.backup_file(file_path)
-            
-            # Delete the file
             full_path.unlink()
-            print(f"[OK] File deleted: {file_path}")
-            return True
-        except Exception as e:
-            print(f"Error deleting file {file_path}: {e}")
-            return False
+        except OSError as e:
+            raise FileWriteError(f"Could not delete file: {e}", file_path) from e
+        
+        print(f"[OK] File deleted: {file_path}")
     
     def list_backups(self) -> list:
         """List all available backups."""
@@ -106,7 +118,7 @@ class FileModifier:
             return []
         
         backups = []
-        for root, dirs, files in os.walk(self.backup_dir):
+        for root, dirs, files in os.walk(self.backup_dir, onerror=self._on_walk_error):
             for file in files:
                 backup_path = Path(root) / file
                 relative_path = backup_path.relative_to(self.backup_dir)
@@ -114,15 +126,24 @@ class FileModifier:
         
         return backups
     
-    def clear_backups(self) -> bool:
-        """Clear all backups."""
+    def clear_backups(self) -> None:
+        """Clear all backups.
+        
+        Raises:
+            BackupError: if the backup directory could not be removed.
+        """
+        if not self.backup_dir.exists():
+            return
+        
         try:
-            if self.backup_dir.exists():
-                shutil.rmtree(self.backup_dir)
-                self._ensure_backup_dir()
-                print("All backups cleared")
-                return True
-            return True
-        except Exception as e:
-            print(f"Error clearing backups: {e}")
-            return False
+            shutil.rmtree(self.backup_dir)
+        except OSError as e:
+            raise BackupError(f"Could not clear backups: {e}", str(self.backup_dir)) from e
+        
+        self._ensure_backup_dir()
+        print("All backups cleared")
+    
+    @staticmethod
+    def _on_walk_error(error: OSError):
+        """Surface directory traversal errors instead of ignoring them."""
+        raise BackupError(f"Could not list backups: {error}", str(error.filename))

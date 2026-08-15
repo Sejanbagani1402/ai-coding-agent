@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List, Dict
 import fnmatch
 from src.config import Config
+from src.errors import FileReadError
 
 
 class RepositoryExplorer:
@@ -21,21 +22,26 @@ class RepositoryExplorer:
             "directories": []
         }
         
-        for root, dirs, files in os.walk(self.repo_path):
+        for root, dirs, files in os.walk(self.repo_path, onerror=self._on_walk_error):
             # Filter out ignored directories
             dirs[:] = [d for d in dirs if d not in self.ignored_dirs]
-            
-            relative_root = Path(root).relative_to(self.repo_path)
             
             for file in files:
                 if not self._is_ignored(file):
                     file_path = Path(root) / file
                     relative_path = file_path.relative_to(self.repo_path)
+                    try:
+                        size = file_path.stat().st_size
+                    except OSError as e:
+                        # Broken symlinks and unreadable entries are skipped,
+                        # but never silently.
+                        print(f"  [WARN] Skipping {relative_path}: {e}")
+                        continue
                     structure["files"].append({
                         "path": str(relative_path),
                         "absolute_path": str(file_path),
                         "extension": file_path.suffix,
-                        "size": file_path.stat().st_size
+                        "size": size
                     })
             
             for dir_name in dirs:
@@ -48,7 +54,7 @@ class RepositoryExplorer:
     def find_files_by_extension(self, extensions: List[str]) -> List[str]:
         """Find all files with given extensions."""
         matched_files = []
-        for root, dirs, files in os.walk(self.repo_path):
+        for root, dirs, files in os.walk(self.repo_path, onerror=self._on_walk_error):
             dirs[:] = [d for d in dirs if d not in self.ignored_dirs]
             
             for file in files:
@@ -62,7 +68,7 @@ class RepositoryExplorer:
     def find_files_by_pattern(self, pattern: str) -> List[str]:
         """Find files matching a glob pattern."""
         matched_files = []
-        for root, dirs, files in os.walk(self.repo_path):
+        for root, dirs, files in os.walk(self.repo_path, onerror=self._on_walk_error):
             dirs[:] = [d for d in dirs if d not in self.ignored_dirs]
             
             for file in files:
@@ -74,18 +80,34 @@ class RepositoryExplorer:
         return matched_files
     
     def get_file_info(self, file_path: str) -> Dict:
-        """Get detailed information about a specific file."""
+        """Get detailed information about a specific file.
+        
+        Returns an empty dict if the file does not exist.
+        
+        Raises:
+            FileReadError: if the file exists but cannot be inspected.
+        """
         full_path = self.repo_path / file_path
         if not full_path.exists():
             return {}
         
+        try:
+            size = full_path.stat().st_size
+        except OSError as e:
+            raise FileReadError(f"Could not stat file: {e}", file_path) from e
+        
         return {
             "path": str(full_path),
-            "size": full_path.stat().st_size,
+            "size": size,
             "extension": full_path.suffix,
             "is_file": full_path.is_file(),
             "is_directory": full_path.is_dir()
         }
+    
+    @staticmethod
+    def _on_walk_error(error: OSError):
+        """Report directory traversal errors instead of ignoring them."""
+        print(f"  [WARN] Could not scan {error.filename}: {error}")
     
     def _is_ignored(self, filename: str) -> bool:
         """Check if a file should be ignored."""

@@ -210,18 +210,33 @@ def scan_repository(path):
 
 ### Error Handling
 
+All failures are raised as typed exceptions from `src/errors.py` (`AgentError` is the
+root, with `ConfigurationError`, `LLMError`/`BudgetExhaustedError`/`AuthenticationError`/
+`RateLimitError`/`LLMResponseError` and `FileOperationError`/`FileReadError`/
+`FileWriteError`/`BackupError` beneath it). Provider SDK errors are translated and
+re-raised with `raise ... from e` so the original cause stays in the traceback.
+
 ```python
-# Structured error handling with user-friendly messages
+# Callers select the failure mode they can handle
 try:
-    result = llm_operation()
-except RuntimeError as e:
-    if "BUDGET_ERROR" in str(e):
-        handle_budget_error(e)
-    elif "AUTH_ERROR" in str(e):
-        handle_auth_error(e)
-    else:
-        handle_generic_error(e)
+    result = agent.process_request(request)
+except BudgetExhaustedError as e:
+    suggest_lower_tier_or_demo_mode(e)
+except ConfigurationError as e:
+    ask_user_to_fix_env(e)
+except AgentError as e:
+    report_failure(e)
 ```
+
+Rules the code follows:
+
+- File and LLM helpers raise on failure instead of returning `None`/`False`; only
+  `FileHandler.try_read_file` returns `None`, and it logs why.
+- A file that cannot be modified is recorded in `result["failures"]`, and
+  `result["success"]` is `False` (entrypoints then exit non-zero).
+- A failed backup aborts the write so the original file is never overwritten.
+- Unexpected exceptions are never converted into a success path; run entrypoints with
+  `--traceback` to see the full stack trace.
 
 ### Configuration Management
 
@@ -236,6 +251,8 @@ except RuntimeError as e:
 - Integration tests for workflow
 - Mock LLM responses for testing without API costs
 - Budget handling tests without actual API calls
+- Error propagation tests (`python test_error_handling.py`) covering malformed LLM
+  responses, unreadable/unwritable files and failed backups
 
 ## Budget Management
 
