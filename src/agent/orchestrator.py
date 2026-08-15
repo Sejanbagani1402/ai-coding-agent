@@ -3,10 +3,13 @@ Main agent orchestrator that coordinates the AI coding workflow.
 """
 
 import json
+import os
+from pathlib import Path
 from typing import Dict, List
 from src.repository import RepositoryExplorer, FileHandler
 from src.llm import LLMClient
 from src.utils import FileModifier
+from src.utils.path_safety import is_within
 from src.config import Config
 
 
@@ -111,15 +114,23 @@ class AICodingAgent:
         changes_made = []
         
         # Check if analysis contains files_to_modify
-        if 'files_to_modify' not in analysis:
+        files_to_modify = analysis.get('files_to_modify')
+        if not isinstance(files_to_modify, list):
             print("No files to modify in analysis")
             return changes_made
         
-        for file_info in analysis['files_to_modify']:
+        for file_info in files_to_modify:
+            if not isinstance(file_info, dict):
+                print(f"  [SKIP] Malformed entry in files_to_modify: {file_info!r}")
+                continue
+            
             file_path = file_info.get('file')
             change_description = file_info.get('changes', '')
             
-            if not file_path:
+            if not file_path or not isinstance(file_path, str):
+                continue
+            
+            if not self._is_safe_target(file_path):
                 continue
             
             print(f"\nProcessing: {file_path}")
@@ -176,6 +187,18 @@ class AICodingAgent:
                 print(f"  [FAIL] Error: {e}")
         
         return changes_made
+    
+    def _is_safe_target(self, file_path: str) -> bool:
+        """Reject model-proposed paths that escape the repo or hold credentials."""
+        if not is_within(self.repo_path, file_path):
+            print(f"  [SKIP] Path outside the repository: {file_path}")
+            return False
+        
+        if self.explorer.is_sensitive(file_path):
+            print(f"  [SKIP] Refusing to modify sensitive file: {file_path}")
+            return False
+        
+        return True
     
     def _generate_summary(self, user_request: str, analysis: Dict, changes_made: List[str]) -> str:
         """Generate a summary of the changes made."""
@@ -265,6 +288,9 @@ class AICodingAgent:
     
     def save_execution_log(self, file_path: str):
         """Save the execution log to a file."""
-        with open(file_path, 'w') as f:
+        log_path = Path(file_path)
+        with open(log_path, 'w') as f:
             json.dump(self.execution_log, f, indent=2)
+        # The log embeds repository content; keep it readable by the owner only.
+        os.chmod(log_path, 0o600)
         print(f"Execution log saved to: {file_path}")

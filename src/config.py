@@ -45,6 +45,17 @@ class Config:
     IGNORED_DIRECTORIES = {'.git', 'node_modules', '__pycache__', '.venv', 
                           'venv', 'dist', 'build', '.ai_agent_backups'}
     IGNORED_FILES = {'.gitignore', '.DS_Store', '*.pyc', '*.pyo'}
+    
+    # Files that commonly carry credentials and must never be read into prompts
+    # sent to third-party LLM providers.
+    SENSITIVE_FILE_PATTERNS = {
+        '.env', '.env.*', '*.env', '.envrc',
+        '*.pem', '*.key', '*.p12', '*.pfx', '*.keystore', '*.jks',
+        'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
+        '.npmrc', '.pypirc', '.netrc', '_netrc', '.htpasswd',
+        'credentials', 'credentials.json', 'service-account*.json',
+        'secrets.*', '*secret*.json', '*.kdbx'
+    }
     MAX_FILE_SIZE = 100000  # 100KB
     PRIORITY_EXTENSIONS = ['.js', '.ts', '.py', '.java', '.go', '.rs']
     

@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List, Dict
 import fnmatch
 from src.config import Config
+from src.utils.path_safety import UnsafePathError, resolve_within
 
 
 class RepositoryExplorer:
@@ -12,6 +13,7 @@ class RepositoryExplorer:
         self.repo_path = Path(repo_path)
         self.ignored_dirs = Config.IGNORED_DIRECTORIES
         self.ignored_files = Config.IGNORED_FILES
+        self.sensitive_files = Config.SENSITIVE_FILE_PATTERNS
         
     def get_file_structure(self) -> Dict:
         """Get the complete file structure of the repository."""
@@ -75,7 +77,11 @@ class RepositoryExplorer:
     
     def get_file_info(self, file_path: str) -> Dict:
         """Get detailed information about a specific file."""
-        full_path = self.repo_path / file_path
+        try:
+            full_path = resolve_within(self.repo_path, file_path)
+        except UnsafePathError as e:
+            print(f"Refusing to inspect file outside the repository: {e}")
+            return {}
         if not full_path.exists():
             return {}
         
@@ -92,7 +98,15 @@ class RepositoryExplorer:
         for pattern in self.ignored_files:
             if fnmatch.fnmatch(filename, pattern):
                 return True
-        return False
+        return self.is_sensitive(filename)
+    
+    def is_sensitive(self, file_path: str) -> bool:
+        """Check if a file is likely to contain credentials."""
+        filename = Path(file_path).name
+        return any(
+            fnmatch.fnmatch(filename, pattern) or fnmatch.fnmatch(filename.lower(), pattern)
+            for pattern in self.sensitive_files
+        )
     
     def get_summary(self) -> str:
         """Get a summary of the repository structure."""
