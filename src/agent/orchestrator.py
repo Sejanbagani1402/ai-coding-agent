@@ -3,29 +3,30 @@ Main agent orchestrator that coordinates the AI coding workflow.
 """
 
 import json
-from typing import Dict, List
+from typing import Dict, Iterable, List, Optional
 from src.repository import RepositoryExplorer, FileHandler
 from src.llm import LLMClient
+from src.llm.protocol import LLMClientProtocol
 from src.utils import FileModifier
+from src.utils.console import SEPARATOR, print_budget_options, print_section, print_separator
 from src.config import Config
 
 
 class AICodingAgent:
     """Main AI coding agent that orchestrates the workflow."""
     
-    def __init__(self, repo_path: str):
+    def __init__(self, repo_path: str, llm_client: Optional[LLMClientProtocol] = None):
         self.repo_path = repo_path
         self.explorer = RepositoryExplorer(repo_path)
         self.file_handler = FileHandler(repo_path)
-        self.llm_client = LLMClient()
+        self.llm_client = llm_client or LLMClient()
         self.file_modifier = FileModifier(repo_path)
         self.execution_log = []
     
     def process_request(self, user_request: str) -> Dict:
         """Process a user request to modify the codebase."""
-        print(f"\n{'='*60}")
-        print(f"Processing Request: {user_request}")
-        print(f"{'='*60}\n")
+        print_section(f"Processing Request: {user_request}", leading_newline=True)
+        print()
         
         # Step 1: Explore the repository
         print("Step 1: Exploring repository structure...")
@@ -45,14 +46,7 @@ class AICodingAgent:
         # Step 3: Analyze codebase and create execution plan
         print("\nStep 3: Analyzing codebase and creating execution plan...")
         try:
-            analysis = self.llm_client.analyze_codebase(
-                summary, 
-                relevant_files, 
-                user_request
-            )
-            print("\nAnalysis Results:")
-            print(json.dumps(analysis, indent=2))
-            self._log_step("Codebase analysis", analysis)
+            analysis = self._analyze_codebase(summary, relevant_files, user_request, "Codebase analysis")
         except RuntimeError as e:
             error_msg = str(e)
             if "BUDGET_ERROR" in error_msg:
@@ -85,26 +79,35 @@ class AICodingAgent:
     
     def _identify_relevant_files(self, file_structure: Dict) -> Dict[str, str]:
         """Identify relevant files based on the repository structure."""
-        relevant_files = {}
-        
         # Prioritize common file types based on project structure
-        for file_info in file_structure['files']:
-            ext = file_info['extension']
-            if ext in Config.PRIORITY_EXTENSIONS:
-                file_path = file_info['path']
-                content = self.file_handler.read_file(file_path)
-                if content and not self.file_handler.is_file_too_large(file_path):
-                    relevant_files[file_path] = content
+        relevant_files = self._read_files(
+            file_info for file_info in file_structure['files']
+            if file_info['extension'] in Config.PRIORITY_EXTENSIONS
+        )
         
         # If no priority files found, get all readable files
         if not relevant_files:
-            for file_info in file_structure['files'][:20]:  # Limit to first 20 files
-                file_path = file_info['path']
-                content = self.file_handler.read_file(file_path)
-                if content and not self.file_handler.is_file_too_large(file_path):
-                    relevant_files[file_path] = content
+            relevant_files = self._read_files(file_structure['files'][:20])  # Limit to first 20 files
         
         return relevant_files
+    
+    def _analyze_codebase(self, summary: str, relevant_files: Dict, user_request: str, log_step: str) -> Dict:
+        """Ask the LLM for an execution plan, then report and log it."""
+        analysis = self.llm_client.analyze_codebase(summary, relevant_files, user_request)
+        print("\nAnalysis Results:")
+        print(json.dumps(analysis, indent=2))
+        self._log_step(log_step, analysis)
+        return analysis
+    
+    def _read_files(self, file_infos: Iterable[Dict]) -> Dict[str, str]:
+        """Read the readable, small enough files out of the given file entries."""
+        contents = {}
+        for file_info in file_infos:
+            file_path = file_info['path']
+            content = self.file_handler.read_file(file_path)
+            if content and not self.file_handler.is_file_too_large(file_path):
+                contents[file_path] = content
+        return contents
     
     def _implement_changes(self, analysis: Dict) -> List[str]:
         """Implement the changes based on the analysis."""
@@ -133,18 +136,9 @@ class AICodingAgent:
             
             # Generate new content using LLM
             try:
-                new_content = self.llm_client.generate_code_changes(
-                    file_path, 
-                    current_content, 
-                    change_description
-                )
-                
-                # Write the modified file
-                if self.file_modifier.write_file(file_path, new_content):
+                if self._apply_change(file_path, current_content, change_description):
                     changes_made.append(file_path)
                     print(f"  [OK] Successfully modified")
-                else:
-                    print(f"  [FAIL] Failed to write file")
             except RuntimeError as e:
                 if "BUDGET_ERROR" in str(e):
                     print(f"  [BUDGET_ERROR] Budget issue during implementation")
@@ -154,16 +148,9 @@ class AICodingAgent:
                     if can_switch:
                         print(f"  Automatically switching to {new_tier} tier...")
                         try:
-                            new_content = self.llm_client.generate_code_changes(
-                                file_path, 
-                                current_content, 
-                                change_description
-                            )
-                            if self.file_modifier.write_file(file_path, new_content):
+                            if self._apply_change(file_path, current_content, change_description):
                                 changes_made.append(file_path)
                                 print(f"  [OK] Successfully modified with {new_tier} tier")
-                            else:
-                                print(f"  [FAIL] Failed to write file")
                         except Exception as retry_error:
                             print(f"  [FAIL] Still failed with {new_tier} tier: {retry_error}")
                     else:
@@ -177,11 +164,25 @@ class AICodingAgent:
         
         return changes_made
     
+    def _apply_change(self, file_path: str, current_content: str, change_description: str) -> bool:
+        """Generate the new content for a file and write it, reporting write failures."""
+        new_content = self.llm_client.generate_code_changes(
+            file_path, 
+            current_content, 
+            change_description
+        )
+        
+        if self.file_modifier.write_file(file_path, new_content):
+            return True
+        
+        print(f"  [FAIL] Failed to write file")
+        return False
+    
     def _generate_summary(self, user_request: str, analysis: Dict, changes_made: List[str]) -> str:
         """Generate a summary of the changes made."""
-        summary = f"{'='*60}\n"
+        summary = f"{SEPARATOR}\n"
         summary += f"AI Coding Agent - Execution Summary\n"
-        summary += f"{'='*60}\n\n"
+        summary += f"{SEPARATOR}\n\n"
         
         summary += f"User Request: {user_request}\n\n"
         
@@ -208,41 +209,35 @@ class AICodingAgent:
     
     def _handle_budget_error(self, error: Exception, summary: str, relevant_files: Dict, user_request: str) -> Dict:
         """Handle budget errors by offering to switch to lower cost models."""
-        print(f"\n{'='*60}")
-        print("Budget Error Detected")
-        print(f"{'='*60}")
-        print(f"{error}")
-        print(f"\nCurrent model tier: {self.llm_client.model_tier}")
-        print(f"Current model: {self.llm_client.model}")
+        print_section("Budget Error Detected", [
+            f"{error}",
+            "",
+            f"Current model tier: {self.llm_client.model_tier}",
+            f"Current model: {self.llm_client.model}"
+        ], leading_newline=True)
         
         while True:
             can_switch, new_tier, new_model = self.llm_client.switch_to_lower_tier()
             
             if not can_switch:
-                print("\n" + "="*60)
-                print("No lower cost tiers available")
-                print("="*60)
-                print("Options:")
-                print("1. Add credits to your LLM provider account")
-                print("2. Use demo mode (no API required):")
-                print("   python main_demo.py <repo_path> \"<user_request>\"")
+                print_section("No lower cost tiers available", leading_newline=True)
+                print_budget_options()
                 raise RuntimeError("Budget exhausted and no lower tiers available")
             
-            print(f"\n{'='*60}")
-            print(f"Lower cost tier available: {new_tier}")
-            print(f"Model: {new_model}")
-            print(f"{'='*60}")
+            print_section(f"Lower cost tier available: {new_tier}", [f"Model: {new_model}"], leading_newline=True)
+            print_separator()
             
             response = input("Do you want to switch to this lower cost tier? (y/n): ").lower().strip()
             
             if response == 'y' or response == 'yes':
                 print(f"\nSwitching to {new_tier} tier with model {new_model}...")
                 try:
-                    analysis = self.llm_client.analyze_codebase(summary, relevant_files, user_request)
-                    print("\nAnalysis Results:")
-                    print(json.dumps(analysis, indent=2))
-                    self._log_step("Codebase analysis (with cost optimization)", analysis)
-                    return analysis
+                    return self._analyze_codebase(
+                        summary, 
+                        relevant_files, 
+                        user_request, 
+                        "Codebase analysis (with cost optimization)"
+                    )
                 except RuntimeError as e:
                     if "BUDGET_ERROR" in str(e):
                         print(f"\nStill encountering budget issues with {new_tier} tier...")
@@ -250,13 +245,8 @@ class AICodingAgent:
                     else:
                         raise
             else:
-                print("\n" + "="*60)
-                print("User declined to switch tiers")
-                print("="*60)
-                print("Options:")
-                print("1. Add credits to your LLM provider account")
-                print("2. Use demo mode (no API required):")
-                print("   python main_demo.py <repo_path> \"<user_request>\"")
+                print_section("User declined to switch tiers", leading_newline=True)
+                print_budget_options()
                 raise RuntimeError("Budget exhausted - user declined lower tier")
     
     def get_execution_log(self) -> List[Dict]:

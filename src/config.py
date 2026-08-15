@@ -1,4 +1,5 @@
 import os
+from typing import Optional
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -14,6 +15,23 @@ class Config:
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
     ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
+    # Per provider API key and the environment variable it comes from
+    API_KEYS = {
+        "openai": OPENAI_API_KEY,
+        "anthropic": ANTHROPIC_API_KEY,
+        "gemini": GEMINI_API_KEY
+    }
+    API_KEY_ENV_VARS = {
+        "openai": "OPENAI_API_KEY",
+        "anthropic": "ANTHROPIC_API_KEY",
+        "gemini": "GEMINI_API_KEY"
+    }
+    PROVIDER_DISPLAY_NAMES = {
+        "openai": "OpenAI",
+        "anthropic": "Anthropic",
+        "gemini": "Gemini"
+    }
     
     # Model Configurations with different cost tiers
     MODELS = {
@@ -51,3 +69,18 @@ class Config:
     # File Modification Settings
     BACKUP_DIR = ".ai_agent_backups"
     CREATE_BACKUPS = True
+
+    @classmethod
+    def get_api_key(cls, provider: str) -> Optional[str]:
+        """Get the configured API key for a provider."""
+        return cls.API_KEYS.get(provider)
+
+    @classmethod
+    def get_api_key_env_var(cls, provider: str) -> Optional[str]:
+        """Get the name of the environment variable holding a provider's API key."""
+        return cls.API_KEY_ENV_VARS.get(provider)
+
+    @classmethod
+    def get_provider_display_name(cls, provider: str) -> str:
+        """Get the human readable name of a provider."""
+        return cls.PROVIDER_DISPLAY_NAMES.get(provider, provider)

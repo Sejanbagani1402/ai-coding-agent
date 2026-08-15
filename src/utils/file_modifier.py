@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Optional
 import shutil
 from src.config import Config
+from src.utils.fs import write_text
 
 
 class FileModifier:
@@ -45,12 +46,8 @@ class FileModifier:
                 if backup_path:
                     print(f"[OK] Backup created: {backup_path}")
             
-            # Create parent directories if they don't exist
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            # Write the new content
-            with open(full_path, 'w', encoding='utf-8') as f:
-                f.write(content)
+            if not write_text(full_path, content, file_path):
+                return False
             
             print(f"[OK] File written: {file_path}")
             return True

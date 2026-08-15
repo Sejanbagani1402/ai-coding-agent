@@ -1,20 +1,18 @@
 from typing import Optional
-from src.config import Config
 from src.llm.providers.base import BaseLLMProvider
 
 
 class OpenAIProvider(BaseLLMProvider):
     """OpenAI API provider."""
-    
+
+    provider_name = "openai"
+    package_module = "openai"
+    package_install_name = "openai"
+
     def __init__(self):
-        try:
-            import openai
-            if not Config.OPENAI_API_KEY:
-                raise ValueError("OpenAI API key not found. Please set OPENAI_API_KEY in your .env file.")
-            openai.api_key = Config.OPENAI_API_KEY
-            self.client = openai
-        except ImportError:
-            raise ImportError("OpenAI package not installed. Install with: pip install openai")
+        openai = self._import_package()
+        openai.api_key = self._require_api_key()
+        self.client = openai
     
     def generate_response(
         self, 
@@ -38,7 +36,3 @@ class OpenAIProvider(BaseLLMProvider):
         )
         
         return response.choices[0].message.content
-    
-    def validate_api_key(self) -> bool:
-        """Validate that the API key is configured."""
-        return bool(Config.OPENAI_API_KEY)
