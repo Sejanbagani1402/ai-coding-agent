@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Optional
 import shutil
 from src.config import Config
+from src.utils.path_safety import UnsafePathError, resolve_within
 
 
 class FileModifier:
@@ -13,6 +14,14 @@ class FileModifier:
         self.backup_dir = self.repo_path / Config.BACKUP_DIR
         self._ensure_backup_dir()
     
+    def _safe_path(self, file_path: str) -> Path:
+        """Resolve a repository-relative path, refusing to leave the repository."""
+        return resolve_within(self.repo_path, file_path)
+    
+    def _safe_backup_path(self, file_path: str) -> Path:
+        """Resolve a backup path, refusing to leave the backup directory."""
+        return resolve_within(self.backup_dir, file_path)
+    
     def _ensure_backup_dir(self):
         """Create backup directory if it doesn't exist."""
         if not self.backup_dir.exists():
@@ -21,15 +30,18 @@ class FileModifier:
     def backup_file(self, file_path: str) -> Optional[str]:
         """Create a backup of a file before modification."""
         try:
-            full_path = self.repo_path / file_path
+            full_path = self._safe_path(file_path)
             if not full_path.exists():
                 return None
             
-            backup_path = self.backup_dir / file_path
+            backup_path = self._safe_backup_path(file_path)
             backup_path.parent.mkdir(parents=True, exist_ok=True)
             
             shutil.copy2(full_path, backup_path)
             return str(backup_path)
+        except UnsafePathError as e:
+            print(f"Refusing to back up file outside the repository: {e}")
+            return None
         except Exception as e:
             print(f"Error creating backup for {file_path}: {e}")
             return None
@@ -37,7 +49,7 @@ class FileModifier:
     def write_file(self, file_path: str, content: str, create_backup: bool = True) -> bool:
         """Write content to a file, optionally creating a backup first."""
         try:
-            full_path = self.repo_path / file_path
+            full_path = self._safe_path(file_path)
             
             # Create backup if requested and file exists
             if create_backup and Config.CREATE_BACKUPS and full_path.exists():
@@ -54,6 +66,9 @@ class FileModifier:
             
             print(f"[OK] File written: {file_path}")
             return True
+        except UnsafePathError as e:
+            print(f"Refusing to write file outside the repository: {e}")
+            return False
         except Exception as e:
             print(f"Error writing file {file_path}: {e}")
             return False
@@ -61,8 +76,8 @@ class FileModifier:
     def restore_backup(self, file_path: str) -> bool:
         """Restore a file from backup."""
         try:
-            backup_path = self.backup_dir / file_path
-            full_path = self.repo_path / file_path
+            backup_path = self._safe_backup_path(file_path)
+            full_path = self._safe_path(file_path)
             
             if not backup_path.exists():
                 print(f"No backup found for {file_path}")
@@ -71,6 +86,9 @@ class FileModifier:
             shutil.copy2(backup_path, full_path)
             print(f"[OK] Restored backup for {file_path}")
             return True
+        except UnsafePathError as e:
+            print(f"Refusing to restore file outside the repository: {e}")
+            return False
         except Exception as e:
             print(f"Error restoring backup for {file_path}: {e}")
             return False
@@ -82,7 +100,7 @@ class FileModifier:
     def delete_file(self, file_path: str, create_backup: bool = True) -> bool:
         """Delete a file, optionally creating a backup first."""
         try:
-            full_path = self.repo_path / file_path
+            full_path = self._safe_path(file_path)
             
             if not full_path.exists():
                 print(f"File does not exist: {file_path}")
@@ -96,6 +114,9 @@ class FileModifier:
             full_path.unlink()
             print(f"[OK] File deleted: {file_path}")
             return True
+        except UnsafePathError as e:
+            print(f"Refusing to delete file outside the repository: {e}")
+            return False
         except Exception as e:
             print(f"Error deleting file {file_path}: {e}")
             return False
